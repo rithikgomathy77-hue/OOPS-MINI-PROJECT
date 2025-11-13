@@ -1,0 +1,542 @@
+package com.yourname.notebook;
+
+import javax.swing.*;
+import javax.swing.event.*;
+import javax.swing.undo.*;
+import java.awt.*;
+import java.awt.event.*;
+import java.io.*;
+import java.nio.file.*;
+import java.util.*;
+import java.util.List;
+
+/**
+ * DigitalNotebook.java
+ * Single-file Java Swing application implementing a multi-tab digital notebook.
+ *
+ * Features:
+ * - Add / Rename / Close tabs
+ * - Save tab to text file, Save All tabs to a directory
+ * - Open directory and load all .txt files as tabs
+ * - Export a tab to a chosen file
+ * - Search across tabs
+ * - Undo/Redo per-tab
+ * - Simple autosave per-tab (toggle)
+ *
+ * Compile: javac DigitalNotebook.java
+ * Run:     java DigitalNotebook
+ *
+ * Author: Generated for "Digital Notebook with Multi-Tab Support" mini project
+ * Date:   2025
+ */
+public class DigitalNotebook extends JFrame {
+    private final JTabbedPane tabbedPane = new JTabbedPane();
+    private final JLabel statusLabel = new JLabel("Ready");
+    private final JFileChooser dirChooser = new JFileChooser();
+    private final JCheckBoxMenuItem autosaveToggle = new JCheckBoxMenuItem("Autosave (on change)");
+    private File currentDirectory = null; // default save/load directory
+
+    public DigitalNotebook() {
+        super("Digital Notebook — Multi-Tab Support");
+        setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
+        setSize(900, 650);
+        setLocationRelativeTo(null);
+
+        createMenuBar();
+        getContentPane().setLayout(new BorderLayout());
+        getContentPane().add(tabbedPane, BorderLayout.CENTER);
+
+        JPanel bottom = new JPanel(new BorderLayout());
+        bottom.add(statusLabel, BorderLayout.CENTER);
+        getContentPane().add(bottom, BorderLayout.SOUTH);
+
+        dirChooser.setFileSelectionMode(JFileChooser.DIRECTORIES_ONLY);
+
+        // Add a sample tab at start
+        addNewTab("Welcome");
+    }
+
+    private void createMenuBar() {
+        JMenuBar menuBar = new JMenuBar();
+
+        // File menu
+        JMenu file = new JMenu("File");
+        JMenuItem newTab = new JMenuItem("New Tab");
+        newTab.addActionListener(e -> addNewTab("Untitled"));
+        JMenuItem renameTab = new JMenuItem("Rename Tab");
+        renameTab.addActionListener(e -> renameCurrentTab());
+        JMenuItem closeTab = new JMenuItem("Close Tab");
+        closeTab.addActionListener(e -> closeCurrentTab());
+        JMenuItem saveTab = new JMenuItem("Save Tab");
+        saveTab.addActionListener(e -> saveCurrentTab());
+        JMenuItem saveAll = new JMenuItem("Save All");
+        saveAll.addActionListener(e -> saveAllTabs());
+        JMenuItem openDir = new JMenuItem("Open Directory (load .txt files)");
+        openDir.addActionListener(e -> openDirectoryAndLoad());
+        JMenuItem exportTab = new JMenuItem("Export Tab As...");
+        exportTab.addActionListener(e -> exportCurrentTabAs());
+        JMenuItem exit = new JMenuItem("Exit");
+        exit.addActionListener(e -> exitApp());
+
+        file.add(newTab);
+        file.add(renameTab);
+        file.add(closeTab);
+        file.addSeparator();
+        file.add(saveTab);
+        file.add(saveAll);
+        file.add(exportTab);
+        file.addSeparator();
+        file.add(openDir);
+        file.addSeparator();
+        file.add(autosaveToggle);
+        autosaveToggle.setSelected(false);
+        file.addSeparator();
+        file.add(exit);
+
+        // Edit menu
+        JMenu edit = new JMenu("Edit");
+        JMenuItem undoItem = new JMenuItem("Undo");
+        undoItem.addActionListener(e -> performUndo());
+        JMenuItem redoItem = new JMenuItem("Redo");
+        redoItem.addActionListener(e -> performRedo());
+        edit.add(undoItem);
+        edit.add(redoItem);
+
+        // Tools menu
+        JMenu tools = new JMenu("Tools");
+        JMenuItem searchAcross = new JMenuItem("Search Across Tabs");
+        searchAcross.addActionListener(e -> searchAcrossTabs());
+        tools.add(searchAcross);
+
+        // Help
+        JMenu help = new JMenu("Help");
+        JMenuItem about = new JMenuItem("About");
+        about.addActionListener(e -> showAbout());
+        help.add(about);
+
+        menuBar.add(file);
+        menuBar.add(edit);
+        menuBar.add(tools);
+        menuBar.add(help);
+
+        setJMenuBar(menuBar);
+    }
+
+    private void addNewTab(String title) {
+        NotebookTab tab = new NotebookTab(title);
+        tab.setModified(false);
+        tabbedPane.addTab(title, tab);
+        int idx = tabbedPane.indexOfComponent(tab);
+        tabbedPane.setTabComponentAt(idx, new TabTitleComponent(tabbedPane, title));
+        tabbedPane.setSelectedIndex(idx);
+        status("New tab added: " + title);
+    }
+
+    private NotebookTab getCurrentNotebookTab() {
+        Component c = tabbedPane.getSelectedComponent();
+        if (c instanceof NotebookTab) return (NotebookTab) c;
+        return null;
+    }
+
+    private void renameCurrentTab() {
+        NotebookTab tab = getCurrentNotebookTab();
+        if (tab == null) return;
+        String currentTitle = tabbedPane.getTitleAt(tabbedPane.getSelectedIndex());
+        String name = JOptionPane.showInputDialog(this, "Enter new tab name:", currentTitle);
+        if (name != null && !name.trim().isEmpty()) {
+            int idx = tabbedPane.getSelectedIndex();
+            tabbedPane.setTitleAt(idx, name);
+            tab.setAssociatedFileName(sanitizeFileName(name) + ".txt");
+            tabbedPane.setTabComponentAt(idx, new TabTitleComponent(tabbedPane, name));
+            status("Tab renamed to: " + name);
+        }
+    }
+
+    private void closeCurrentTab() {
+        NotebookTab tab = getCurrentNotebookTab();
+        if (tab == null) return;
+        if (tab.isModified()) {
+            int opt = JOptionPane.showConfirmDialog(this, "Save changes to \"" +
+                    tabbedPane.getTitleAt(tabbedPane.getSelectedIndex()) + "\" before closing?",
+                    "Unsaved Changes",
+                    JOptionPane.YES_NO_CANCEL_OPTION);
+            if (opt == JOptionPane.CANCEL_OPTION || opt == JOptionPane.CLOSED_OPTION) return;
+            if (opt == JOptionPane.YES_OPTION) saveTabToFile(tab);
+        }
+        tabbedPane.remove(tab);
+        status("Tab closed");
+    }
+
+    private void saveCurrentTab() {
+        NotebookTab tab = getCurrentNotebookTab();
+        if (tab == null) return;
+        saveTabToFile(tab);
+    }
+
+    private void saveTabToFile(NotebookTab tab) {
+        if (currentDirectory == null) {
+            // ask for directory
+            int result = dirChooser.showSaveDialog(this);
+            if (result == JFileChooser.APPROVE_OPTION) {
+                currentDirectory = dirChooser.getSelectedFile();
+            } else {
+                status("Save cancelled");
+                return;
+            }
+        }
+        try {
+            String fname = tab.getAssociatedFileName();
+            if (fname == null || fname.trim().isEmpty()) {
+                // propose a file name from title
+                String title = tabbedPane.getTitleAt(tabbedPane.getSelectedIndex());
+                fname = sanitizeFileName(title) + ".txt";
+            }
+            File out = new File(currentDirectory, fname);
+            Files.write(out.toPath(), tab.getText().getBytes());
+            tab.setAssociatedFile(out);
+            tab.setModified(false);
+            status("Saved: " + out.getAbsolutePath());
+        } catch (IOException ex) {
+            showError("Failed to save file: " + ex.getMessage());
+        }
+    }
+
+    private void saveAllTabs() {
+        if (tabbedPane.getTabCount() == 0) {
+            status("No tabs to save");
+            return;
+        }
+        int result = dirChooser.showSaveDialog(this);
+        if (result != JFileChooser.APPROVE_OPTION) {
+            status("Save All cancelled");
+            return;
+        }
+        currentDirectory = dirChooser.getSelectedFile();
+        for (int i = 0; i < tabbedPane.getTabCount(); i++) {
+            Component c = tabbedPane.getComponentAt(i);
+            if (c instanceof NotebookTab) {
+                NotebookTab tab = (NotebookTab) c;
+                try {
+                    String fname = tab.getAssociatedFileName();
+                    if (fname == null || fname.trim().isEmpty()) {
+                        fname = sanitizeFileName(tabbedPane.getTitleAt(i)) + ".txt";
+                    }
+                    File out = new File(currentDirectory, fname);
+                    Files.write(out.toPath(), tab.getText().getBytes());
+                    tab.setAssociatedFile(out);
+                    tab.setModified(false);
+                } catch (IOException ex) {
+                    showError("Failed to save tab " + i + ": " + ex.getMessage());
+                }
+            }
+        }
+        status("All tabs saved to: " + currentDirectory.getAbsolutePath());
+    }
+
+    private void openDirectoryAndLoad() {
+        int res = dirChooser.showOpenDialog(this);
+        if (res != JFileChooser.APPROVE_OPTION) {
+            status("Open cancelled");
+            return;
+        }
+        File dir = dirChooser.getSelectedFile();
+        if (!dir.isDirectory()) {
+            showError("Selected file is not a directory");
+            return;
+        }
+        File[] txts = dir.listFiles((d, name) -> name.toLowerCase().endsWith(".txt"));
+        if (txts == null || txts.length == 0) {
+            status("No .txt files found in: " + dir.getAbsolutePath());
+            return;
+        }
+        // clear current tabs optionally? We'll append new tabs
+        for (File f : txts) {
+            try {
+                String content = new String(Files.readAllBytes(f.toPath()));
+                NotebookTab tab = new NotebookTab(removeExtension(f.getName()));
+                tab.setText(content);
+                tab.setAssociatedFile(f);
+                tab.setModified(false);
+                tabbedPane.addTab(f.getName(), tab);
+                int idx = tabbedPane.indexOfComponent(tab);
+                tabbedPane.setTabComponentAt(idx, new TabTitleComponent(tabbedPane, f.getName()));
+            } catch (IOException ex) {
+                showError("Failed to load " + f.getName() + ": " + ex.getMessage());
+            }
+        }
+        status("Loaded " + txts.length + " files from " + dir.getAbsolutePath());
+        currentDirectory = dir;
+    }
+
+    private void exportCurrentTabAs() {
+        NotebookTab tab = getCurrentNotebookTab();
+        if (tab == null) return;
+        JFileChooser fileChooser = new JFileChooser();
+        fileChooser.setSelectedFile(new File(tabbedPane.getTitleAt(tabbedPane.getSelectedIndex()) + ".txt"));
+        int res = fileChooser.showSaveDialog(this);
+        if (res != JFileChooser.APPROVE_OPTION) {
+            status("Export cancelled");
+            return;
+        }
+        File out = fileChooser.getSelectedFile();
+        try {
+            Files.write(out.toPath(), tab.getText().getBytes());
+            tab.setAssociatedFile(out);
+            tab.setModified(false);
+            status("Exported to " + out.getAbsolutePath());
+        } catch (IOException ex) {
+            showError("Export failed: " + ex.getMessage());
+        }
+    }
+
+    private void exitApp() {
+        // prompt save for all modified tabs
+        List<NotebookTab> modified = new ArrayList<>();
+        for (int i = 0; i < tabbedPane.getTabCount(); i++) {
+            Component c = tabbedPane.getComponentAt(i);
+            if (c instanceof NotebookTab) {
+                NotebookTab tab = (NotebookTab) c;
+                if (tab.isModified()) modified.add(tab);
+            }
+        }
+        if (!modified.isEmpty()) {
+            int opt = JOptionPane.showConfirmDialog(this, "Save all unsaved tabs before exit?",
+                    "Unsaved Tabs", JOptionPane.YES_NO_CANCEL_OPTION);
+            if (opt == JOptionPane.CANCEL_OPTION || opt == JOptionPane.CLOSED_OPTION) return;
+            if (opt == JOptionPane.YES_OPTION) saveAllTabs();
+        }
+        dispose();
+    }
+
+    private void performUndo() {
+        NotebookTab tab = getCurrentNotebookTab();
+        if (tab != null) tab.undo();
+    }
+
+    private void performRedo() {
+        NotebookTab tab = getCurrentNotebookTab();
+        if (tab != null) tab.redo();
+    }
+
+    private void searchAcrossTabs() {
+        String q = JOptionPane.showInputDialog(this, "Search all tabs for:", "");
+        if (q == null || q.trim().isEmpty()) {
+            status("Search cancelled");
+            return;
+        }
+        q = q.toLowerCase();
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < tabbedPane.getTabCount(); i++) {
+            Component c = tabbedPane.getComponentAt(i);
+            if (c instanceof NotebookTab) {
+                NotebookTab tab = (NotebookTab) c;
+                String text = tab.getText().toLowerCase();
+                int idx = text.indexOf(q);
+                if (idx >= 0) {
+                    sb.append("Found in tab '").append(tabbedPane.getTitleAt(i)).append("'\n");
+                }
+            }
+        }
+        if (sb.length() == 0) {
+            JOptionPane.showMessageDialog(this, "No results for: " + q);
+            status("Search: no results");
+        } else {
+            JOptionPane.showMessageDialog(this, sb.toString(), "Search Results", JOptionPane.INFORMATION_MESSAGE);
+            status("Search completed");
+        }
+    }
+
+    private void showAbout() {
+        JOptionPane.showMessageDialog(this,
+                "Digital Notebook — Multi-Tab Support\n\n" +
+                        "Features: create/rename/close tabs, save/load, export, search, undo/redo.\n\n" +
+                        "Author: Mini Project Template\n" +
+                        "2025",
+                "About", JOptionPane.INFORMATION_MESSAGE);
+    }
+
+    private void status(String s) {
+        statusLabel.setText(s);
+    }
+
+    private void showError(String s) {
+        JOptionPane.showMessageDialog(this, s, "Error", JOptionPane.ERROR_MESSAGE);
+        status("Error: " + s);
+    }
+
+    /** Utility: remove extension from filename */
+    private static String removeExtension(String f) {
+        int idx = f.lastIndexOf('.');
+        return idx > 0 ? f.substring(0, idx) : f;
+    }
+
+    /** Utility: remove/replace characters not allowed in filenames */
+    private static String sanitizeFileName(String name) {
+        return name.replaceAll("[\\\\/:*?\"<>|]", "_").trim();
+    }
+
+    /** Simple tab title component with close button */
+    class TabTitleComponent extends JPanel {
+        public TabTitleComponent(JTabbedPane pane, String title) {
+            setOpaque(false);
+            setLayout(new FlowLayout(FlowLayout.LEFT, 0, 0));
+            JLabel lbl = new JLabel(title + "  ");
+            add(lbl);
+            JButton btn = new JButton("x");
+            btn.setMargin(new Insets(0, 2, 0, 2));
+            btn.setFocusable(false);
+            btn.addActionListener(e -> {
+                int idx = pane.indexOfTabComponent(this);
+                if (idx != -1) {
+                    Component comp = pane.getComponentAt(idx);
+                    if (comp instanceof NotebookTab) {
+                        NotebookTab tab = (NotebookTab) comp;
+                        pane.setSelectedIndex(idx);
+                        if (tab.isModified()) {
+                            int opt = JOptionPane.showConfirmDialog(DigitalNotebook.this,
+                                    "Save changes to " + pane.getTitleAt(idx) + " ?",
+                                    "Unsaved Changes", JOptionPane.YES_NO_CANCEL_OPTION);
+                            if (opt == JOptionPane.CANCEL_OPTION) return;
+                            if (opt == JOptionPane.YES_OPTION) saveTabToFile(tab);
+                        }
+                    }
+                    pane.remove(idx);
+                }
+            });
+            add(btn);
+        }
+    }
+
+    /**
+     * NotebookTab: a JPanel that contains a JTextArea, UndoManager, and metadata
+     */
+    class NotebookTab extends JPanel {
+        private final JTextArea area = new JTextArea();
+        private final UndoManager undoManager = new UndoManager();
+        private File associatedFile = null;
+        private boolean modified = false;
+        private String associatedFileName = null;
+
+        public NotebookTab(String title) {
+            setLayout(new BorderLayout());
+            area.setLineWrap(true);
+            area.setWrapStyleWord(true);
+            JScrollPane sp = new JScrollPane(area);
+            add(sp, BorderLayout.CENTER);
+
+            // Tool bar for per-tab actions
+            JToolBar tb = new JToolBar();
+            tb.setFloatable(false);
+            JButton btnSave = new JButton("Save");
+            btnSave.addActionListener(e -> saveTabToFile(this));
+            JButton btnExport = new JButton("Export");
+            btnExport.addActionListener(e -> exportCurrentTabAs());
+            JButton btnUndo = new JButton("Undo");
+            btnUndo.addActionListener(e -> undo());
+            JButton btnRedo = new JButton("Redo");
+            btnRedo.addActionListener(e -> redo());
+            tb.add(btnSave);
+            tb.add(btnExport);
+            tb.addSeparator();
+            tb.add(btnUndo);
+            tb.add(btnRedo);
+            add(tb, BorderLayout.NORTH);
+
+            // Listen for changes for undo/redo and modified flag
+            area.getDocument().addUndoableEditListener(e -> {
+                undoManager.addEdit(e.getEdit());
+            });
+            area.getDocument().addDocumentListener(new DocumentListener() {
+                private void changed() {
+                    setModified(true);
+                    if (autosaveToggle.isSelected()) {
+                        // save to associated file if available, else prompt directory
+                        SwingUtilities.invokeLater(() -> {
+                            if (associatedFile != null) {
+                                try {
+                                    Files.write(associatedFile.toPath(), area.getText().getBytes());
+                                    setModified(false);
+                                    status("Autosaved: " + associatedFile.getName());
+                                } catch (IOException ex) {
+                                    status("Autosave failed: " + ex.getMessage());
+                                }
+                            } else {
+                                // if a directory is selected, save using associatedFileName
+                                if (currentDirectory != null) {
+                                    try {
+                                        String fname = associatedFileName != null ? associatedFileName :
+                                                sanitizeFileName(tabbedPane.getTitleAt(tabbedPane.getSelectedIndex())) + ".txt";
+                                        File out = new File(currentDirectory, fname);
+                                        Files.write(out.toPath(), area.getText().getBytes());
+                                        associatedFile = out;
+                                        associatedFileName = out.getName();
+                                        setModified(false);
+                                        status("Autosaved: " + out.getName());
+                                    } catch (IOException ex) {
+                                        status("Autosave failed: " + ex.getMessage());
+                                    }
+                                }
+                            }
+                        });
+                    }
+                }
+                public void insertUpdate(DocumentEvent e) { changed(); }
+                public void removeUpdate(DocumentEvent e) { changed(); }
+                public void changedUpdate(DocumentEvent e) { changed(); }
+            });
+        }
+
+        public String getText() {
+            return area.getText();
+        }
+
+        public void setText(String s) {
+            area.setText(s);
+            undoManager.discardAllEdits();
+            setModified(false);
+        }
+
+        public void undo() {
+            if (undoManager.canUndo()) undoManager.undo();
+        }
+
+        public void redo() {
+            if (undoManager.canRedo()) undoManager.redo();
+        }
+
+        public void setAssociatedFile(File f) {
+            this.associatedFile = f;
+            if (f != null) this.associatedFileName = f.getName();
+        }
+
+        public void setAssociatedFileName(String name) {
+            this.associatedFileName = name;
+        }
+
+        public String getAssociatedFileName() {
+            return associatedFileName;
+        }
+
+        public void setModified(boolean m) {
+            this.modified = m;
+            int idx = tabbedPane.indexOfComponent(this);
+            if (idx >= 0) {
+                String t = tabbedPane.getTitleAt(idx);
+                if (t == null) t = "Untitled";
+                if (m && !t.endsWith("*")) tabbedPane.setTitleAt(idx, t + "*");
+                if (!m && t.endsWith("*")) tabbedPane.setTitleAt(idx, t.substring(0, t.length() - 1));
+            }
+        }
+
+        public boolean isModified() {
+            return modified;
+        }
+    }
+
+    public static void main(String[] args) {
+        SwingUtilities.invokeLater(() -> {
+            DigitalNotebook app = new DigitalNotebook();
+            app.setVisible(true);
+        });
+    }
+}
